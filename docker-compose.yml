@@ -1,0 +1,67 @@
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ytbot}:${POSTGRES_PASSWORD:-ytbot}@postgres:5432/${POSTGRES_DB:-ytbot}
+    REDIS_URL: redis://redis:6379/0
+  restart: unless-stopped
+  depends_on:
+    redis: { condition: service_healthy }
+    postgres: { condition: service_healthy }
+    migrate: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ytbot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ytbot}
+      POSTGRES_DB: ${POSTGRES_DB:-ytbot}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ytbot}"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ytbot}:${POSTGRES_PASSWORD:-ytbot}@postgres:5432/${POSTGRES_DB:-ytbot}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  bot:
+    <<: *app
+    command: ["python", "-m", "app.bot.main"]
+
+  worker:
+    <<: *app
+    command: ["taskiq", "worker", "app.worker.broker:broker", "app.worker.tasks", "--workers", "2", "--max-async-tasks", "4"]
+    volumes: [worktmp:/tmp/ytbot]
+
+  api:
+    <<: *app
+    command: ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      retries: 5
+
+volumes:
+  pgdata:
+  redisdata:
+  worktmp:
